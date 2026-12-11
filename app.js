@@ -142,23 +142,64 @@ function labelsFor(q){
  return {topic:'Chưa phân loại',format:q.options.length?'Multiple Choice':'Short Answer'};
 }
 function parseKey(raw){
- const map={};let columns=null,answerColumn=-1;
- for(const line of raw.split(/\r?\n/)){
-  const cells=line.split('|').map(x=>x.trim()).filter(Boolean);
-  if(cells.length>1){
-   if(/^(câu|question)$/i.test(cells[0])){
-    if(cells.slice(1).every(x=>/^\d+$/.test(x))){columns=cells.slice(1).map(Number);answerColumn=-1}
-    else{columns=null;answerColumn=cells.findIndex(x=>/^(đáp án|answer)$/i.test(x))}
-    continue;
-   }
-   if(columns&&/^(đáp án|answer)$/i.test(cells[0])&&cells.length-1===columns.length){columns.forEach((n,i)=>map[n]=cells[i+1]);columns=null;continue}
-   if(answerColumn>0&&/^\d+$/.test(cells[0])&&cells[answerColumn]){map[+cells[0]]=cells[answerColumn];continue}
+ const map={};let columns=null,answerColumn=-1,wordFormation=false,vertical=false,pending=null;
+ const clean=x=>x.normalize('NFC').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\u00a0/g,' ').trim();
+ const number=x=>/^(?:câu\s+|question\s+)?(\d{1,3})[.):]?\s*$/i.exec(x)?.[1];
+ const put=(n,a)=>{a=clean(a);if(+n>0&&+n<=999&&a&&!/^[_\s]+$/.test(a))map[+n]=a};
+ for(const original of raw.split(/\r?\n/)){
+  const line=clean(original);if(!line)continue;
+  if(/^(?:[IVX]{1,5}\.|PART\s+\d+|PHẦN\s+[IVX\d]+)\s*/i.test(line)){
+   wordFormation=/biến đổi từ|word formation|correct form|word form/i.test(line);columns=null;answerColumn=-1;vertical=false;pending=null;continue;
   }
-  const single=line.match(/^\s*(?:câu\s*)?(\d{1,3})[.):=-]\s*(.+)$/i);
-  if(single&&!/\d+\s*[.):=-]\s*\S/.test(single[2])){map[+single[1]]=single[2].trim();continue}
-  for(const m of line.matchAll(/(?:^|[\s;|,])(?:câu\s*)?(\d{1,3})\s*[.):=-]?\s*(True|False|[A-H])(?=$|[\s;|,.])/gim))map[+m[1]]=m[2];
+  const cells=line.split(/\s*\|\s*|\t+/).map(clean);
+  if(cells.length>1&&/^(câu|question|no\.?|stt)$/i.test(cells[0])){
+   if(cells.slice(1).every(x=>number(x))){columns=cells.slice(1).map(x=>+number(x));answerColumn=-1;vertical=false}
+   else{columns=null;answerColumn=cells.findIndex(x=>/^(đáp án(?: đúng)?|answer(?: key)?|correct answer)$/i.test(x));vertical=answerColumn>0;wordFormation=wordFormation||cells.some(x=>/từ gợi ý|given word|root word/i.test(x))}
+   pending=null;continue;
+  }
+  if(columns&&/^(đáp án|answer)$/i.test(cells[0])&&cells.length-1===columns.length){columns.forEach((n,i)=>put(n,cells[i+1]));columns=null;continue}
+  if(cells.length>1&&number(cells[0])){
+   const n=number(cells[0]);
+   if(answerColumn>0&&cells[answerColumn])put(n,cells[answerColumn]);
+   else if(cells.length===2)put(n,cells[1]);
+   else if(cells.length===3&&(wordFormation||/^\(?[A-Z][A-Z-]{1,}\)?$/.test(cells[1])))put(n,cells[2]);
+   pending=null;continue;
+  }
+  if(/^(?:câu|question)\s+(?:từ gợi ý|given word|root word)\s+(?:đáp án|answer)/i.test(line)){wordFormation=true;vertical=true;pending=null;continue}
+  if(/^(?:câu|question)\s+(?:đáp án|answer)\s*$/i.test(line)){vertical=true;wordFormation=false;pending=null;continue}
+  const horizontal=line.match(/^(?:câu|question)\s+(\d{1,3}(?:\s+\d{1,3})+)$/i);
+  if(horizontal){columns=horizontal[1].trim().split(/\s+/).map(Number);continue}
+  if(columns){
+   const ans=line.match(/^(?:đáp án|answer)\s+(.+)$/i);
+   if(ans){const vals=ans[1].split(/\s+/);if(vals.length===columns.length&&vals.every(x=>/^(?:[A-H]|true|false)$/i.test(x)))columns.forEach((n,i)=>put(n,vals[i]));columns=null;continue}
+  }
+  const form=line.match(/^(?:câu\s+|question\s+)?(\d{1,3})[.):]?\s+(\(?[A-Z][A-Z-]{1,}\)?)\s+([A-Za-z][A-Za-z'’-]*(?:\s*(?:\/|;)\s*[A-Za-z][A-Za-z'’-]*)*)$/);
+  if(form&&(wordFormation||form[2]!==form[3])){put(form[1],form[3]);pending=null;continue}
+  if((wordFormation||vertical)&&number(line)){pending={n:number(line),hint:false};continue}
+  if(pending){
+   if(wordFormation&&!pending.hint&&/^\(?[A-Z][A-Z-]{1,}\)?$/.test(line)){pending.hint=true;continue}
+   if(/^[A-Za-z][A-Za-z'’ -]*(?:\s*\/\s*[A-Za-z][A-Za-z'’ -]*)*$/.test(line)){put(pending.n,line);pending=null;continue}
+   pending=null;
+  }
+  const pairs=[...line.matchAll(/(?:^|[\s;|,])(?:câu\s*)?(\d{1,3})\s*[.):=-]?\s*(True|False|[A-H])(?=$|[\s;|,.])/gim)];
+  if(pairs.length>1){for(const m of pairs)put(m[1],m[2]);continue}
+  const single=line.match(/^(?:câu\s+|question\s+)?(\d{1,3})(?:\s*[.):=-]\s*|\s+)(.+)$/i);
+  if(single&&!/\d+\s*[.):=-]\s*\S/.test(single[2])){
+   const a=single[2].trim();
+   if(wordFormation&&/^\(?[A-Z][A-Z-]{1,}\)?$/.test(a)){pending={n:single[1],hint:true};continue}
+   put(single[1],a);continue;
+  }
+  for(const m of pairs)put(m[1],m[2]);
  }
  return map;
+}
+function applyImportedAnswer(q,value){
+ if(value==null||!String(value).trim())return '';
+ const a=String(value).trim();
+ if(!q.options.length)return a;
+ if(/^[A-H]$/i.test(a)&&a.toUpperCase().charCodeAt(0)-65<q.options.length)return a.toUpperCase();
+ const i=q.options.findIndex(x=>x.trim().toLowerCase()===a.toLowerCase());
+ return i<0?'':String.fromCharCode(65+i);
 }
 function draftQuestion(number,text,options=[],answer='',context='',section='',media=[]){
  const q={number,text,options,answer,context,section,media};return {...q,...labelsFor(q)};
@@ -191,10 +232,7 @@ function parseExam(raw,keyText,assetMap={}){
   if(!text&&images.length)text='Quan sát hình và trả lời.';
   let a=String(key[current.number]??inline?.[1]??'').trim();
   if(!options.length&&/^(true|false)$/i.test(a))options=['True','False'];
-  if(options.length){
-   const idx=options.findIndex(x=>x.toLowerCase()===a.toLowerCase());
-   a=/^[A-H]$/i.test(a)&&a.toUpperCase().charCodeAt(0)-65<options.length?a.toUpperCase():idx>=0?String.fromCharCode(65+idx):'';
-  }
+  a=applyImportedAnswer({options},a);
   items.push({...draftQuestion(current.number,text,options,a,marked(current.context),current.section),images});current=null;
  }
  for(const original of clean.split('\n')){
@@ -209,7 +247,7 @@ function parseExam(raw,keyText,assetMap={}){
  return items;
 }
 function importPage(){
- show(back()+'<div class="card"><h1>Nhập đề kiểm tra</h1><label>Tên nguồn<input id="source" placeholder="Ví dụ: KTNL tháng 11 – Khối 9"></label><div class="grid"><label>File đề thi<input type="file" id="file" accept=".docx,.pdf,.json,.txt"></label><label>File đáp án (tùy chọn)<input type="file" id="keyFile" accept=".docx,.pdf,.txt"></label></div><p class="notice">Đọc văn bản trên thiết bị. PDF scan cần OCR; hình ảnh, gạch chân, bảng và đoạn văn chung có thể cần chỉnh tay. Đối chiếu với file gốc.</p><label>Văn bản đề<textarea id="raw" rows="12" placeholder="1. What is 2 + 2?&#10;A. 2 B. 4 C. 5 D. 6"></textarea></label><label>Văn bản đáp án<textarea id="keyRaw" placeholder="1. B&#10;2. True&#10;3. protection"></textarea></label><p class="muted">Đáp án dạng bảng có thể cần đổi thành mỗi câu một dòng. Không tự suy đoán đáp án.</p><button id="extract">Tách câu hỏi</button><button id="manual" class="secondary">Thêm câu thủ công</button><p id="status" role="status" aria-live="polite"></p></div><section id="review"></section>');
+ show(back()+'<div class="card"><h1>Nhập đề kiểm tra</h1><label>Tên nguồn<input id="source" placeholder="Ví dụ: KTNL tháng 11 – Khối 9"></label><div class="grid"><label>File đề thi<input type="file" id="file" accept=".docx,.pdf,.json,.txt"></label><label>File đáp án (tùy chọn)<input type="file" id="keyFile" accept=".docx,.pdf,.txt"></label></div><p class="notice">Đọc văn bản trên thiết bị. PDF scan cần OCR; hình ảnh, gạch chân, bảng và đoạn văn chung có thể cần chỉnh tay. Đối chiếu với file gốc.</p><label>Văn bản đề<textarea id="raw" rows="12" placeholder="1. What is 2 + 2?&#10;A. 2 B. 4 C. 5 D. 6"></textarea></label><label>Văn bản đáp án<textarea id="keyRaw" placeholder="1. B&#10;2. True&#10;3. protection"></textarea></label><p class="muted">Hỗ trợ bảng đáp án có cột từ gợi ý, đáp án chữ và bảng trắc nghiệm. Không tự suy đoán đáp án.</p><button id="extract">Tách câu hỏi</button><button id="applyKey" class="secondary">Áp dụng lại đáp án</button><button id="manual" class="secondary">Thêm câu thủ công</button><p id="status" role="status" aria-live="polite"></p></div><section id="review"></section>');
  btn('#back',teacher);const host=$('#review'),status=$('#status');let drafts=[],origin='Quy tắc',busy=false,reading=0,assetMap={},pdfFile=null,expected=[];
  function attach(id,target,source){
   $(id).onchange=async e=>{const input=e.target,file=input.files[0];if(!file)return;const area=$(target);input.disabled=true;reading++;status.textContent='Đang đọc '+file.name+'…';
@@ -221,7 +259,7 @@ function importPage(){
  attach('#file','#raw',true);attach('#keyFile','#keyRaw',false);
  function add(){if(busy)return;const missing=expected.find(n=>!drafts.some(q=>+q.number===n));drafts.push(draftQuestion(missing??Math.max(0,...drafts.map(q=>+q.number||0))+1,''));drafts.sort((a,b)=>a.number-b.number);render()}
  function render(){
-  const missing=expected.filter(n=>!drafts.some(q=>+q.number===n));const duplicates=drafts.filter((q,i)=>drafts.findIndex(x=>x.number===q.number)!==i).map(q=>q.number);host.innerHTML='<div class="card"><h2>Rà soát & phân loại</h2><p>'+drafts.length+' câu · '+esc(origin)+'</p><p class="notice">'+(missing.length?'Thiếu câu: '+missing.join(', ')+'. ':'')+(duplicates.length?'Trùng số: '+duplicates.join(', ')+'. ':'')+(!missing.length&&!duplicates.length?'Không thấy số câu thiếu trong phạm vi nhận diện.':'Kiểm tra lại với đề gốc.')+' Tổng số dự kiến theo đáp án / số câu nhận diện: '+expected.length+'.</p><div class="toolbar"><button id="aiClassify">Phân loại bằng AI (Chrome)</button><button id="rules" class="secondary">Phân loại theo quy tắc</button><button id="add" class="secondary">+ Thêm câu</button></div><p id="aiStatus" role="status"></p></div>'+drafts.map((q,i)=>'<div class="card" data-draft="'+i+'"><label>Số câu<input data-field="number" type="number" min="1" value="'+esc(q.number)+'"></label> <button class="secondary remove" data-i="'+i+'">Xóa</button><p class="muted">'+esc(q.section)+'</p><label>Câu hỏi<textarea data-field="text" rows="3">'+esc(q.text)+'</textarea></label><label>Đoạn văn / ngữ cảnh<textarea data-field="context" rows="3">'+esc(q.context)+'</textarea></label><div class="media-preview">'+imageMarkup(q)+'</div><div class="toolbar"><label>Thêm ảnh từ máy<input type="file" class="attachImage" accept="image/png,image/jpeg,image/webp,image/gif" data-i="'+i+'"></label>'+(pdfFile?'<button class="secondary cropPdf" data-i="'+i+'">Cắt ảnh từ PDF</button>':'')+(localImages(q).length?'<button class="secondary clearImages" data-i="'+i+'">Xóa ảnh</button>':'')+'</div><div class="cropArea"></div><label>Lựa chọn (mỗi dòng một đáp án; trống nếu nhập chữ)<textarea data-field="options" rows="4">'+esc(q.options.join('\n'))+'</textarea></label><label>Đáp án đúng (A–H hoặc mỗi đáp án nhập chữ hợp lệ một dòng)<textarea data-field="answer" rows="2">'+esc(q.answer)+'</textarea></label><div class="grid"><label>Chuyên đề<input data-field="topic" value="'+esc(q.topic)+'"></label><label>Dạng bài<input data-field="format" list="formats" value="'+esc(q.format)+'"></label></div></div>').join('')+'<datalist id="formats">'+FORMATS.map(x=>'<option value="'+esc(x)+'">').join('')+'</datalist><div class="card"><p class="notice">Xác nhận đủ số câu, nội dung và đáp án trước khi lưu. Câu nhập chữ chấm theo đáp án khai báo, không chấm ngữ nghĩa tự do.</p><button id="saveDraft">Xác nhận & lưu ngân hàng</button><p id="saveStatus" role="status"></p></div>';
+  const missingAnswers=drafts.filter(q=>!q.answer.trim()).map(q=>q.number);const missing=expected.filter(n=>!drafts.some(q=>+q.number===n));const duplicates=drafts.filter((q,i)=>drafts.findIndex(x=>x.number===q.number)!==i).map(q=>q.number);host.innerHTML='<div class="card"><h2>Rà soát & phân loại</h2><p>'+drafts.length+' câu · '+esc(origin)+'</p><p class="notice">'+(missing.length?'Thiếu câu: '+missing.join(', ')+'. ':'')+(duplicates.length?'Trùng số: '+duplicates.join(', ')+'. ':'')+(!missing.length&&!duplicates.length?'Không thấy số câu thiếu trong phạm vi nhận diện.':'Kiểm tra lại với đề gốc.')+' Tổng số dự kiến theo đáp án / số câu nhận diện: '+expected.length+'.</p><p class="notice">Đã có đáp án: '+(drafts.length-missingAnswers.length)+'/'+drafts.length+(missingAnswers.length?' · Câu chưa có đáp án: '+missingAnswers.join(', '):' · Cần đối chiếu với file gốc.')+'</p><div class="toolbar"><button id="aiClassify">Phân loại bằng AI (Chrome)</button><button id="rules" class="secondary">Phân loại theo quy tắc</button><button id="add" class="secondary">+ Thêm câu</button></div><p id="aiStatus" role="status"></p></div>'+drafts.map((q,i)=>'<div class="card" data-draft="'+i+'"><label>Số câu<input data-field="number" type="number" min="1" value="'+esc(q.number)+'"></label> <button class="secondary remove" data-i="'+i+'">Xóa</button><p class="muted">'+esc(q.section)+'</p><label>Câu hỏi<textarea data-field="text" rows="3">'+esc(q.text)+'</textarea></label><label>Đoạn văn / ngữ cảnh<textarea data-field="context" rows="3">'+esc(q.context)+'</textarea></label><div class="media-preview">'+imageMarkup(q)+'</div><div class="toolbar"><label>Thêm ảnh từ máy<input type="file" class="attachImage" accept="image/png,image/jpeg,image/webp,image/gif" data-i="'+i+'"></label>'+(pdfFile?'<button class="secondary cropPdf" data-i="'+i+'">Cắt ảnh từ PDF</button>':'')+(localImages(q).length?'<button class="secondary clearImages" data-i="'+i+'">Xóa ảnh</button>':'')+'</div><div class="cropArea"></div><label>Lựa chọn (mỗi dòng một đáp án; trống nếu nhập chữ)<textarea data-field="options" rows="4">'+esc(q.options.join('\n'))+'</textarea></label><label>Đáp án đúng (A–H hoặc mỗi đáp án nhập chữ hợp lệ một dòng)<textarea data-field="answer" rows="2">'+esc(q.answer)+'</textarea></label><div class="grid"><label>Chuyên đề<input data-field="topic" value="'+esc(q.topic)+'"></label><label>Dạng bài<input data-field="format" list="formats" value="'+esc(q.format)+'"></label></div></div>').join('')+'<datalist id="formats">'+FORMATS.map(x=>'<option value="'+esc(x)+'">').join('')+'</datalist><div class="card"><p class="notice">Xác nhận đủ số câu, nội dung và đáp án trước khi lưu. Câu nhập chữ chấm theo đáp án khai báo, không chấm ngữ nghĩa tự do.</p><button id="saveDraft">Xác nhận & lưu ngân hàng</button><p id="saveStatus" role="status"></p></div>';
   host.querySelectorAll('[data-field]').forEach(el=>el.oninput=()=>{const q=drafts[+el.closest('[data-draft]').dataset.draft],field=el.dataset.field;q[field]=field==='number'?Number(el.value):field==='options'?el.value.split('\n').map(x=>x.trim()).filter(Boolean):el.value});
   host.querySelectorAll('.attachImage').forEach(el=>el.onchange=async()=>{
    if(busy||!el.files[0])return;const q=drafts[+el.dataset.i];busy=true;el.disabled=true;
@@ -286,6 +324,17 @@ function importPage(){
   };
  }
  btn('#manual',add);
+ btn('#applyKey',()=>{
+  if(busy||reading)return;
+  if(!drafts.length){status.textContent='Hãy tách câu hỏi trước.';return}
+  const keys=parseKey($('#keyRaw').value);if(!Object.keys(keys).length){status.textContent='Không nhận diện được đáp án trong văn bản.';return}
+  let count=0;for(const q of drafts){
+   if(q.answer.trim()||!Object.hasOwn(keys,q.number))continue;
+   const value=keys[q.number];if(!q.options.length&&/^(true|false)$/i.test(value))q.options=['True','False'];
+   const a=applyImportedAnswer(q,value);if(a){q.answer=a;count++}
+  }
+  render();status.textContent='Đã bổ sung '+count+' đáp án còn trống. Không ghi đè đáp án đã nhập hoặc chỉnh sửa.';
+ });
  btn('#extract',()=>{if(busy||reading)return;try{if(drafts.length&&!confirm('Thay thế danh sách đang duyệt?'))return;drafts=parseExam($('#raw').value,$('#keyRaw').value,assetMap);const nums=[...Object.keys(parseKey($('#keyRaw').value)).map(Number),...drafts.map(q=>q.number)].filter(n=>n>0&&n<=999);expected=Array.from({length:Math.max(0,...nums)},(_,i)=>i+1);origin='Quy tắc (không phải AI)';render();status.textContent='Nhận diện '+drafts.length+' câu. Kiểm tra số lượng và nội dung; thêm câu thiếu thủ công.'}catch(e){status.textContent=e.message}});
  async function classify(){
   if(busy||!drafts.length)return;
