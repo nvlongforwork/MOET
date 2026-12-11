@@ -147,9 +147,23 @@ function parseKey(raw){
  const number=x=>/^(?:câu\s+|question\s+)?(\d{1,3})[.):]?\s*$/i.exec(x)?.[1];
  const put=(n,a)=>{a=clean(a);if(+n>0&&+n<=999&&a&&!/^[_\s]+$/.test(a))map[+n]=a};
  for(const original of raw.split(/\r?\n/)){
-  const line=clean(original);if(!line)continue;
-  if(/^(?:[IVX]{1,5}\.|PART\s+\d+|PHẦN\s+[IVX\d]+)\s*/i.test(line)){
-   wordFormation=/biến đổi từ|word formation|correct form|word form/i.test(line);columns=null;answerColumn=-1;vertical=false;pending=null;continue;
+  let line=clean(original);if(!line)continue;
+  const sectionPrefix=line.match(/^(?:[IVX]{1,5}\.|PART\s+\d+[:.]?|PHẦN\s+[IVX\d]+[:.]?)\s*/i);
+  if(sectionPrefix){
+   wordFormation=/biến đổi từ|word formation|correct form|word form/i.test(line);columns=null;answerColumn=-1;vertical=false;pending=null;
+   // A section heading can share a paragraph with its numbered answer entries.
+   line=line.slice(sectionPrefix[0].length).trim();
+   if(!/^(?:(?:câu|question)\s+)?\d{1,3}[.):=-]\s*/i.test(line))continue;
+  }
+  // Read complete answer phrases between sequential explicit question markers.
+  // This handles mixed letters, True/False, word forms and multi-word answers.
+  // Do not split arbitrary numbers within a single sentence or dictionary answer.
+  const numbered=[...line.matchAll(/(?:^|\s)(?:(?:câu|question)\s+)?(\d{1,3})[.)]\s+/gi)];
+  if(numbered.length>1&&numbered[0].index===0&&numbered.every((m,i)=>!i||+m[1]===+numbered[i-1][1]+1)){
+   const entries=numbered.map((m,i)=>[+m[1],line.slice(m.index+m[0].length,numbered[i+1]?.index??line.length).trim()]);
+   if(entries.every(([n,a])=>n>0&&n<=999&&a)){
+    entries.forEach(([n,a])=>put(n,a));pending=null;continue;
+   }
   }
   const cells=line.split(/\s*\|\s*|\t+/).map(clean);
   if(cells.length>1&&/^(câu|question|no\.?|stt)$/i.test(cells[0])){
